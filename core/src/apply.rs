@@ -188,8 +188,12 @@ pub(crate) fn apply_line(conn: &Connection, line: &Line, summary: &mut Summary) 
         // A comment deleted by a newer change (here, or seen before its create) stays deleted.
         "create" if line.entity == "comment" && !newer && !exists(conn, &line.entity, &line.entity_id)? => {
             // History keeps the copy the delete couldn't, so the comment can still be brought back.
+            if line.new["id"] != line.entity_id.as_str() {
+                return older(conn, line);
+            }
             let row = serde_json::to_string(&line.new).unwrap_or_default();
-            record(conn, line, "older", Shown { old_raw: row, ..Shown::text("deleted", "comment", "") }, "")?;
+            let shown = Shown { old_raw: row, ..Shown::text("deleted", "comment", "") };
+            record(conn, line, "older", shown, "Deleted before it arrived here.")?;
             Ok(Outcome::Older)
         }
         "create" if !exists(conn, &line.entity, &line.entity_id)? => {
