@@ -17,8 +17,8 @@ use crate::db;
 use crate::error::CoreError;
 use crate::feed;
 use crate::model::{
-    Cycle, ItemLink, Lane, Module, OutsideLink, Pin, PinKind, Priority, Project, TaskItem, TaskKind, TaskLabel,
-    TaskStatus, normalize_agent,
+    Cycle, ItemLink, Lane, Module, OutsideLink, Pin, PinKind, Priority, Project, TaskComment, TaskItem, TaskKind,
+    TaskLabel, TaskStatus, normalize_agent,
 };
 
 thread_local! {
@@ -86,7 +86,7 @@ impl Line {
             Some(clock) if clock.device == line.device => {}
             _ => return Err(format!("'{}' is not a clock of device {}.", line.clock, line.device)),
         }
-        if !["project", "lane", "label", "cycle", "module", "task", "pin", "link", "outside"]
+        if !["project", "lane", "label", "cycle", "module", "task", "pin", "link", "outside", "comment"]
             .contains(&line.entity.as_str())
         {
             return Err(format!("Unknown kind of item '{}'.", line.entity));
@@ -185,6 +185,17 @@ pub(crate) fn apply_line(conn: &Connection, line: &Line, summary: &mut Summary) 
     let current = feed::current_clock(conn, &line.entity, &line.entity_id, &key)?;
     let newer = line.clock > current;
     match line.op.as_str() {
+        // A comment deleted by a newer change (here, or seen before its create) stays deleted.
+        "create" if line.entity == "comment" && !newer && !exists(conn, &line.entity, &line.entity_id)? => {
+            // History keeps the copy the delete couldn't, so the comment can still be brought back.
+            if line.new["id"] != line.entity_id.as_str() {
+                return older(conn, line);
+            }
+            let row = serde_json::to_string(&line.new).unwrap_or_default();
+            let shown = Shown { old_raw: row, ..Shown::text("deleted", "comment", "") };
+            record(conn, line, "older", shown, "Deleted before it arrived here.")?;
+            Ok(Outcome::Older)
+        }
         "create" if !exists(conn, &line.entity, &line.entity_id)? => {
             create(conn, line, summary)?;
             Ok(Outcome::Applied)
@@ -256,6 +267,7 @@ pub(crate) fn table(entity: &str) -> Result<&'static str, CoreError> {
         "pin" => "pin",
         "link" => "item_link",
         "outside" => "outside_link",
+        "comment" => "task_comment",
         other => return Err(CoreError::invalid(format!("Unknown kind of item '{other}'."))),
     })
 }
@@ -361,6 +373,11 @@ fn create(conn: &Connection, line: &Line, summary: &mut Summary) -> Result<(), C
             let link: ItemLink = from_value(Value::Object(row), "link")?;
             crate::store::check_new_link(conn, &link)?;
             db::write_item_link(conn, &link)?;
+        }
+        "comment" => {
+            let comment: TaskComment = from_value(Value::Object(row), "comment")?;
+            crate::store::check_new_comment(conn, &comment)?;
+            db::write_comment(conn, &comment)?;
         }
         "outside" => {
             let link: OutsideLink = from_value(Value::Object(row), "outside link")?;
@@ -504,6 +521,7 @@ pub(crate) fn set(conn: &Connection, line: &Line, summary: &mut Summary) -> Resu
         }
         "pin" => return Err(CoreError::invalid("A pin changes only by its order.")),
         "link" => return Err(CoreError::invalid("A link is removed and added, never changed.")),
+        "comment" => return Err(CoreError::invalid("A comment is removed and added, never changed.")),
         "outside" => {
             let saved = db::outside_link(conn, &line.entity_id)?;
             let link: OutsideLink = with_field(&saved, &line.field, &line.new, "outside link")?;
@@ -610,7 +628,14 @@ fn delete(conn: &Connection, line: &Line) -> Result<Outcome, CoreError> {
         }
         _ => {}
     }
-    record(conn, line, "applied", Shown::text("deleted", &line.entity_id, ""), "")?;
+    let shown = if line.entity == "comment" {
+        // A copy for History, as a delete made here keeps, so it can be brought back on this device too.
+        let row = serde_json::to_string(&db::comment(conn, &line.entity_id)?).unwrap_or_default();
+        Shown { old_raw: row, ..Shown::text("deleted", "comment", "") }
+    } else {
+        Shown::text("deleted", &line.entity_id, "")
+    };
+    record(conn, line, "applied", shown, "")?;
     conn.execute(&format!("DELETE FROM {} WHERE id = ?1", table(&line.entity)?), [&line.entity_id])?;
     Ok(Outcome::Applied)
 }
@@ -753,6 +778,7 @@ fn row_map(conn: &Connection, entity: &str, id: &str) -> Result<Map<String, Valu
         "task" => to_map(&db::task(conn, id)?),
         "link" => to_map(&db::item_link(conn, id)?),
         "outside" => to_map(&db::outside_link(conn, id)?),
+        "comment" => to_map(&db::comment(conn, id)?),
         _ => Map::new(),
     })
 }
@@ -1115,5 +1141,98 @@ mod tests {
         assert!(
             history(&b, &from_b.id).iter().any(|(field, _, outcome, _)| field == "number" && outcome == "renumbered")
         );
+    }
+
+    #[test]
+    fn comments_reach_other_devices_and_are_never_changed_there() {
+        let (a, b) = (store(), store());
+        let project = a.create_project("Web".into()).unwrap();
+        let task = a.create_task(lane(&a, &project, TaskStatus::Todo).id, "Ship".into(), false).unwrap();
+        a.set_actor("claude");
+        let comment = a.add_comment(task.id.clone(), "Looks good".into()).unwrap();
+        let summary = sync(&a, &b);
+        assert_eq!(summary.refused, 0, "{summary:?}");
+        assert_eq!(b.comments(None).unwrap(), vec![comment.clone()]);
+
+        // A `set` on a comment is refused: they're added and removed, never edited.
+        let device = a.device().unwrap();
+        let wall = crate::db::now_millis() + 10;
+        let line = json!({ "id": format!("{device}:9001"), "clock": Clock { wall, counter: 0, device: device.clone() }.to_string(),
+            "at": wall, "device": device, "actor": "test", "entity": "comment", "entity_id": comment.id,
+            "project_id": project.id, "op": "set", "field": "body", "new": "Changed" });
+        let summary = b.apply_changes(&[line]).unwrap();
+        assert_eq!(summary.refused, 1, "{summary:?}");
+        assert_eq!(b.comments(None).unwrap()[0].body, "Looks good");
+
+        tick();
+        a.delete_comment(comment.id.clone()).unwrap();
+        sync(&a, &b);
+        assert!(b.comments(None).unwrap().is_empty());
+
+        // The device that got the delete keeps a copy its History can bring back.
+        let seq: i64 = b
+            .connection()
+            .query_row(
+                "SELECT seq FROM entity_change WHERE entity = 'comment' AND field = 'deleted' AND old_value = 'comment'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        b.restore_change(format!("e{seq}")).unwrap();
+        assert_eq!(b.comments(None).unwrap()[0].body, "Looks good");
+    }
+
+    #[test]
+    fn a_replace_import_that_changes_a_comment_reaches_other_devices() {
+        let (a, b) = (store(), store());
+        let project = a.create_project("Web".into()).unwrap();
+        let task = a.create_task(lane(&a, &project, TaskStatus::Todo).id, "Ship".into(), false).unwrap();
+        a.add_comment(task.id.clone(), "Looks good".into()).unwrap();
+        a.add_comment(task.id.clone(), "Same everywhere".into()).unwrap();
+        sync(&a, &b);
+        let mut file: serde_json::Value = serde_json::from_str(&a.export_json().unwrap()).unwrap();
+        file["comments"][0]["body"] = serde_json::json!("Edited in the file");
+        tick();
+        a.import_json(file.to_string(), crate::ImportMode::Replace).unwrap();
+        let lines = a.changes_for(0, 100_000, &b.device().unwrap(), "").unwrap();
+        let summary = b.apply_changes(&lines).unwrap();
+        assert_eq!(summary.refused, 0);
+        let bodies = |store: &ProjectStore| {
+            let mut bodies: Vec<String> = store.comments(None).unwrap().into_iter().map(|c| c.body).collect();
+            bodies.sort();
+            bodies
+        };
+        assert_eq!(bodies(&a), vec!["Edited in the file", "Same everywhere"]);
+        assert_eq!(bodies(&b), bodies(&a));
+    }
+
+    #[test]
+    fn a_comment_deleted_before_its_create_arrives_stays_deleted() {
+        let (a, c) = (store(), store());
+        let project = a.create_project("Web".into()).unwrap();
+        let task = a.create_task(lane(&a, &project, TaskStatus::Todo).id, "Ship".into(), false).unwrap();
+        sync(&a, &c);
+        let comment = a.add_comment(task.id.clone(), "Looks good".into()).unwrap();
+        tick();
+        a.delete_comment(comment.id.clone()).unwrap();
+        let lines = a.changes_for(0, 100_000, &c.device().unwrap(), "").unwrap();
+        let line =
+            |op: &str| lines.iter().find(|line| line["entity"] == "comment" && line["op"] == op).unwrap().clone();
+        // c hears of the delete first (through another device), then the older create.
+        c.apply_changes(&[line("delete")]).unwrap();
+        c.apply_changes(&[line("create")]).unwrap();
+        assert!(c.comments(None).unwrap().is_empty());
+
+        // Its History still keeps a copy to bring back.
+        let seq: i64 = c
+            .connection()
+            .query_row(
+                "SELECT seq FROM entity_change WHERE entity = 'comment' AND field = 'deleted' AND old_value = 'comment'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        c.restore_change(format!("e{seq}")).unwrap();
+        assert_eq!(c.comments(None).unwrap()[0].body, "Looks good");
     }
 }
