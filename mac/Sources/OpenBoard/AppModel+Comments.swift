@@ -4,7 +4,8 @@ import OpenBoardCore
 /// A work item's comments: its conversation, oldest first. People and agents add them; only the app
 /// deletes them. They aren't task History; a deleted one keeps a copy in the project's History.
 extension AppModel {
-    func comments(of task: TaskItem) -> [TaskComment] {
+    /// nil when they couldn't be read: the error shows once, and the tab says so rather than look empty.
+    func comments(of task: TaskItem) -> [TaskComment]? {
         _ = storeRevision
         do {
             return try store.comments(taskId: task.id)
@@ -14,7 +15,7 @@ extension AppModel {
             DispatchQueue.main.async { [weak self] in
                 if let self, self.errorMessage == nil { self.errorMessage = message }
             }
-            return []
+            return nil
         }
     }
 

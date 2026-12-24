@@ -18,7 +18,7 @@ struct TaskPanel: View {
     }
 
     private var tabOptions: [(value: Tab, title: String)] {
-        let count = model.comments(of: task).count
+        let count = model.comments(of: task)?.count ?? 0
         return Tab.allCases.map { tab in
             (tab, tab == .comments && count > 0 ? "\(tab.rawValue) \(count)" : tab.rawValue)
         }
@@ -382,11 +382,16 @@ struct TaskCommentsView: View {
     let task: TaskItem
 
     var body: some View {
-        let comments = model.comments(of: task)
+        let loaded = model.comments(of: task)
+        let comments = loaded ?? []
         VStack(spacing: 10) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    if comments.isEmpty {
+                    if loaded == nil {
+                        ContentUnavailableView("Couldn't Load Comments", systemImage: "exclamationmark.bubble",
+                                               description: Text("They're still saved. Try again after the error is fixed."))
+                            .padding(.top, 40)
+                    } else if comments.isEmpty {
                         ContentUnavailableView("No Comments Yet", systemImage: "bubble.left.and.bubble.right",
                                                description: Text("Write the first one below. Agents add theirs here too."))
                             .padding(.top, 40)

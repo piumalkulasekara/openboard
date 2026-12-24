@@ -1608,7 +1608,7 @@ enum SnapshotRunner {
     /// and `comments-*.png` (drawn Solid, which the snapshots can show).
     private static func checkComments(model: AppModel, window: NSWindow, output: URL) async {
         guard let project = model.projects.first,
-              let task = model.tasks.first(where: { $0.projectId == project.id && $0.status == .doing && model.comments(of: $0).isEmpty }),
+              let task = model.tasks.first(where: { $0.projectId == project.id && $0.status == .doing && (model.comments(of: $0)?.isEmpty ?? false) }),
               let other = model.tasks.first(where: { $0.projectId == project.id && $0.id != task.id })
         else {
             fail("COMMENTS missing sample tasks")
@@ -1660,7 +1660,7 @@ enum SnapshotRunner {
         process.standardError = FileHandle.nullDevice
         do { try process.run(); process.waitUntilExit() } catch { fail("COMMENTS could not run the command: \(error.localizedDescription)") }
         try? await Task.sleep(for: .milliseconds(1800))
-        let fromAgent = model.comments(of: task).first
+        let fromAgent = model.comments(of: task)?.first
         check(fromAgent?.author == "claude", "COMMENTS cli exit \(process.terminationStatus) -> stored author \(fromAgent?.author ?? "none")")
         // The conversation on screen shows it too, before anything here refreshes it.
         let shown = views(in: window.contentView, of: MarkdownTextView.self)
@@ -1675,7 +1675,7 @@ enum SnapshotRunner {
         sendKey("\r", .command, keyCode: 36, to: window)
         try? await Task.sleep(for: .milliseconds(600))
         let status = model.tasks.first { $0.id == task.id }?.status
-        let count = model.comments(of: task).count
+        let count = (model.comments(of: task)?.count ?? 0)
         check(count == 2 && status == .doing && model.commentDraft(for: task).isEmpty,
               "COMMENTS ⌘↩ -> comments \(count), status \(status.map { "\($0)" } ?? "-"), draft cleared \(model.commentDraft(for: task).isEmpty)")
         for (mode, appearance) in modes {
