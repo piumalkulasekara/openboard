@@ -187,7 +187,10 @@ pub(crate) fn apply_line(conn: &Connection, line: &Line, summary: &mut Summary) 
     match line.op.as_str() {
         // A comment deleted by a newer change (here, or seen before its create) stays deleted.
         "create" if line.entity == "comment" && !newer && !exists(conn, &line.entity, &line.entity_id)? => {
-            older(conn, line)
+            // History keeps the copy the delete couldn't, so the comment can still be brought back.
+            let row = serde_json::to_string(&line.new).unwrap_or_default();
+            record(conn, line, "older", Shown { old_raw: row, ..Shown::text("deleted", "comment", "") }, "")?;
+            Ok(Outcome::Older)
         }
         "create" if !exists(conn, &line.entity, &line.entity_id)? => {
             create(conn, line, summary)?;
@@ -1191,5 +1194,17 @@ mod tests {
         c.apply_changes(&[line("delete")]).unwrap();
         c.apply_changes(&[line("create")]).unwrap();
         assert!(c.comments(None).unwrap().is_empty());
+
+        // Its History still keeps a copy to bring back.
+        let seq: i64 = c
+            .connection()
+            .query_row(
+                "SELECT seq FROM entity_change WHERE entity = 'comment' AND field = 'deleted' AND old_value = 'comment'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        c.restore_change(format!("e{seq}")).unwrap();
+        assert_eq!(c.comments(None).unwrap()[0].body, "Looks good");
     }
 }
