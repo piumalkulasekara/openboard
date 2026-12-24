@@ -1183,6 +1183,30 @@ mod tests {
     }
 
     #[test]
+    fn a_replace_import_that_changes_a_comment_reaches_other_devices() {
+        let (a, b) = (store(), store());
+        let project = a.create_project("Web".into()).unwrap();
+        let task = a.create_task(lane(&a, &project, TaskStatus::Todo).id, "Ship".into(), false).unwrap();
+        a.add_comment(task.id.clone(), "Looks good".into()).unwrap();
+        a.add_comment(task.id.clone(), "Same everywhere".into()).unwrap();
+        sync(&a, &b);
+        let mut file: serde_json::Value = serde_json::from_str(&a.export_json().unwrap()).unwrap();
+        file["comments"][0]["body"] = serde_json::json!("Edited in the file");
+        tick();
+        a.import_json(file.to_string(), crate::ImportMode::Replace).unwrap();
+        let lines = a.changes_for(0, 100_000, &b.device().unwrap(), "").unwrap();
+        let summary = b.apply_changes(&lines).unwrap();
+        assert_eq!(summary.refused, 0);
+        let bodies = |store: &ProjectStore| {
+            let mut bodies: Vec<String> = store.comments(None).unwrap().into_iter().map(|c| c.body).collect();
+            bodies.sort();
+            bodies
+        };
+        assert_eq!(bodies(&a), vec!["Edited in the file", "Same everywhere"]);
+        assert_eq!(bodies(&b), bodies(&a));
+    }
+
+    #[test]
     fn a_comment_deleted_before_its_create_arrives_stays_deleted() {
         let (a, c) = (store(), store());
         let project = a.create_project("Web".into()).unwrap();

@@ -135,7 +135,14 @@ fn record_replaced(connection: &Connection, file: &ExportFile) -> Result<(), Cor
         .chain(file.pins.iter().map(|item| item.id.as_str()))
         .chain(file.links.iter().map(|item| item.id.as_str()))
         .chain(file.outside_links.iter().map(|item| item.id.as_str()))
-        .chain(file.comments.iter().map(|item| item.id.as_str()))
+        // A comment stays only as it is: one the file has changed goes out and comes back as new, since
+        // other devices never change a comment they have.
+        .chain(
+            file.comments
+                .iter()
+                .filter(|item| db::comment(connection, &item.id).is_ok_and(|here| here == **item))
+                .map(|item| item.id.as_str()),
+        )
         .collect();
     let kept_projects: HashSet<&str> = file.projects.iter().map(|project| project.id.as_str()).collect();
     for entity in ["project", "comment", "outside_link", "link", "pin", "task", "label", "cycle", "module", "lane"] {

@@ -1661,7 +1661,11 @@ enum SnapshotRunner {
         do { try process.run(); process.waitUntilExit() } catch { fail("COMMENTS could not run the command: \(error.localizedDescription)") }
         try? await Task.sleep(for: .milliseconds(1800))
         let fromAgent = model.comments(of: task).first
-        check(fromAgent?.author == "claude", "COMMENTS cli exit \(process.terminationStatus) -> app shows author \(fromAgent?.author ?? "none")")
+        check(fromAgent?.author == "claude", "COMMENTS cli exit \(process.terminationStatus) -> stored author \(fromAgent?.author ?? "none")")
+        // The conversation on screen shows it too, before anything here refreshes it.
+        let shown = views(in: window.contentView, of: MarkdownTextView.self)
+            .contains { !$0.isEditable && $0.string.contains("staging") }
+        check(shown, "COMMENTS cli comment -> shown in the conversation \(shown)")
 
         // ⌘↩ in the composer posts, and the item stays where it was (⌘↩ is also Mark as Done).
         model.setCommentDraft("Thanks, I see it too. Fixing the drop target now.", for: task)

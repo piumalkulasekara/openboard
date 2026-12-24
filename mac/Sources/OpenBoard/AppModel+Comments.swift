@@ -1,3 +1,4 @@
+import Foundation
 import OpenBoardCore
 
 /// A work item's comments: its conversation, oldest first. People and agents add them; only the app
@@ -5,7 +6,16 @@ import OpenBoardCore
 extension AppModel {
     func comments(of task: TaskItem) -> [TaskComment] {
         _ = storeRevision
-        return (try? store.comments(taskId: task.id)) ?? []
+        do {
+            return try store.comments(taskId: task.id)
+        } catch {
+            // Views read this while drawing: report it after, once, rather than show an empty conversation.
+            let message = error.userMessage
+            DispatchQueue.main.async { [weak self] in
+                if let self, self.errorMessage == nil { self.errorMessage = message }
+            }
+            return []
+        }
     }
 
     func commentDraft(for task: TaskItem) -> String {
